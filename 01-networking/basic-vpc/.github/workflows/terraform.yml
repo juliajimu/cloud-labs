@@ -1,0 +1,324 @@
+# GitHub Actions Workflow for Basic VPC Lab
+# Runs on: PR, push to main, manual dispatch
+# Requires: AWS credentials in GitHub Secrets, S3 backend configured
+
+name: Terraform CI/CD — basic-vpc
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '01-networking/basic-vpc/**'
+      - '.github/workflows/terraform.yml'
+  push:
+    branches: [main]
+    paths:
+      - '01-networking/basic-vpc/**'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Terraform action'
+        required: true
+        default: 'plan'
+        type: choice
+        options:
+          - plan
+          - apply
+          - destroy
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'lab'
+        type: choice
+        options:
+          - lab
+          - dev
+          - staging
+          - prod
+
+permissions:
+  contents: read
+  pull-requests: write  # For PR comments
+  id-token: write       # For OIDC AWS auth
+
+env:
+  TF_VERSION: '1.8.0'
+  AWS_REGION: 'us-east-1'
+  WORKING_DIR: '01-networking/basic-vpc'
+  # Backend config (set in repository secrets)
+  # TF_BACKEND_BUCKET: ${{ secrets.TF_BACKEND_BUCKET }}
+  # TF_BACKEND_KEY: 01-networking/basic-vpc/terraform.tfstate
+  # TF_BACKEND_REGION: us-east-1
+  # TF_BACKEND_DYNAMODB_TABLE: terraform-locks
+
+jobs:
+  # ============================================================
+  # STATIC ANALYSIS (Fast, no AWS creds needed)
+  # ============================================================
+  static-analysis:
+    name: Static Analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ${{ env.WORKING_DIR }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: true
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive -diff
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Setup tflint
+        uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: latest
+
+      - name: Run tflint
+        run: |
+          tflint --init
+          tflint --recursive --config .tflint.hcl
+
+      - name: Setup checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          version: latest
+          directory: ${{ env.WORKING_DIR }}
+          config_file: .checkov.yaml
+          quiet: true
+          compact: true
+          framework: terraform
+
+  # ============================================================
+  # TERRAFORM PLAN (Requires AWS creds via OIDC)
+  # ============================================================
+  terraform-plan:
+    name: Terraform Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: static-analysis
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    defaults:
+      run:
+        working-directory: ${{ env.WORKING_DIR }}
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: true
+
+      - name: Terraform Init
+        run: |
+          terraform init \
+            -backend-config="bucket=${{ secrets.TF_BACKEND_BUCKET }}" \
+            -backend-config="key=${{ env.TF_BACKEND_KEY }}" \
+            -backend-config="region=${{ env.TF_BACKEND_REGION }}" \
+            -backend-config="dynamodb_table=${{ secrets.TF_BACKEND_DYNAMODB_TABLE }}" \
+            -backend-config="encrypt=true"
+
+      - name: Terraform Plan
+        id: plan
+        run: |
+          terraform plan \
+            -var="aws_region=${{ env.AWS_REGION }}" \
+            -var="project_name=edu-lab" \
+            -var="environment=${{ github.event.inputs.environment || 'lab' }}" \
+            -var="vpc_cidr=10.0.0.0/16" \
+            -var="az_count=2" \
+            -var="enable_vpc_endpoints=true" \
+            -var="flow_logs_retention_days=30" \
+            -out=tfplan
+        env:
+          TF_IN_AUTOMATION: true
+
+      - name: Upload Plan Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-${{ github.sha }}
+          path: ${{ env.WORKING_DIR }}/tfplan
+          retention-days: 7
+
+      - name: Comment Plan Summary on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const planOutput = fs.readFileSync('${{ env.WORKING_DIR }}/tfplan', 'utf8');
+            // Note: tfplan is binary, need to run `terraform show -no-color tfplan` instead
+            // This is a placeholder - actual implementation needs terraform show
+
+      - name: Generate Plan Summary (for PR comment)
+        id: plan-summary
+        run: |
+          terraform show -no-color tfplan > plan.txt
+          echo "plan_summary<<EOF" >> $GITHUB_OUTPUT
+          cat plan.txt >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Comment on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const output = `#### Terraform Plan Summary :terraform:
+            \`\`\`diff
+            ${{ steps.plan-summary.outputs.plan_summary }}
+            \`\`\`
+            *Workflow: \`${{ github.workflow }}\` | *Run: \`${{ github.run_number }}\``;
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: output
+            });
+
+  # ============================================================
+  # TERRAFORM APPLY (Manual approval required)
+  # ============================================================
+  terraform-apply:
+    name: Terraform Apply
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: terraform-plan
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'apply'
+    environment: ${{ github.event.inputs.environment || 'lab' }}
+    defaults:
+      run:
+        working-directory: ${{ env.WORKING_DIR }}
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: true
+
+      - name: Download Plan Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tfplan-${{ github.sha }}
+          path: ${{ env.WORKING_DIR }}
+
+      - name: Terraform Init
+        run: |
+          terraform init \
+            -backend-config="bucket=${{ secrets.TF_BACKEND_BUCKET }}" \
+            -backend-config="key=${{ env.TF_BACKEND_KEY }}" \
+            -backend-config="region=${{ env.TF_BACKEND_REGION }}" \
+            -backend-config="dynamodb_table=${{ secrets.TF_BACKEND_DYNAMODB_TABLE }}" \
+            -backend-config="encrypt=true"
+
+      - name: Terraform Apply
+        run: terraform apply -input=false tfplan
+        env:
+          TF_IN_AUTOMATION: true
+
+  # ============================================================
+  # TERRAFORM DESTROY (Manual dispatch only, with confirmation)
+  # ============================================================
+  terraform-destroy:
+    name: Terraform Destroy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'destroy'
+    environment: ${{ github.event.inputs.environment || 'lab' }}
+    defaults:
+      run:
+        working-directory: ${{ env.WORKING_DIR }}
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: true
+
+      - name: Terraform Init
+        run: |
+          terraform init \
+            -backend-config="bucket=${{ secrets.TF_BACKEND_BUCKET }}" \
+            -backend-config="key=${{ env.TF_BACKEND_KEY }}" \
+            -backend-config="region=${{ env.TF_BACKEND_REGION }}" \
+            -backend-config="dynamodb_table=${{ secrets.TF_BACKEND_DYNAMODB_TABLE }}" \
+            -backend-config="encrypt=true"
+
+      - name: Terraform Destroy
+        run: |
+          terraform destroy \
+            -var="aws_region=${{ env.AWS_REGION }}" \
+            -var="project_name=edu-lab" \
+            -var="environment=${{ github.event.inputs.environment || 'lab' }}" \
+            -var="vpc_cidr=10.0.0.0/16" \
+            -var="az_count=2" \
+            -var="enable_vpc_endpoints=true" \
+            -var="flow_logs_retention_days=30" \
+            -auto-approve
+        env:
+          TF_IN_AUTOMATION: true
+
+  # ============================================================
+  # NOTIFICATION (Optional - Slack, Email, etc.)
+  # ============================================================
+  notify:
+    name: Notify
+    runs-on: ubuntu-latest
+    needs: [terraform-plan, terraform-apply, terraform-destroy]
+    if: always() && (needs.terraform-plan.result != 'success' || needs.terraform-apply.result != 'success' || needs.terraform-destroy.result != 'success')
+    steps:
+      - name: Send Failure Notification
+        run: |
+          echo "::warning::Terraform workflow failed. Check GitHub Actions for details."
+          # Add Slack/Email notification here
+          # - uses: slackapi/slack-github-action@v1.23.0
+          #   with: ...

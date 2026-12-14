@@ -1,0 +1,114 @@
+# pre-commit configuration for Basic VPC Lab
+# Install: pip install pre-commit && pre-commit install
+# Run: pre-commit run --all-files
+# CI: pre-commit run --all-files (in GitHub Actions)
+
+# ============================================================
+# HOOKS
+# ============================================================
+repos:
+  # ------------------------------------------------------------
+  # Terraform Formatting & Validation
+  # ------------------------------------------------------------
+  - repo: https://github.com/antonbabenko/pre-commit-terraform
+    rev: v1.94.0
+    hooks:
+      - id: terraform_fmt
+        args: ["--args=-recursive --diff"]
+      - id: terraform_validate
+      - id: terraform_docs
+        args: ["--args=--config-file=.terraform-docs.yml"]
+      - id: terraform_tflint
+        args: ["--args=--config=.tflint.hcl"]
+      - id: terraform_checkov
+        args: ["--args=--config-file=.checkov.yaml --quiet --compact"]
+      - id: terraform_tfsec
+        # tfsec is deprecated, use checkov instead
+        # Keep for now as additional check
+        # args: ["--args=--no-colour"]
+
+  # ------------------------------------------------------------
+  # General File Checks
+  # ------------------------------------------------------------
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+        args: ["--unsafe"]  # Allow CloudFormation !Ref etc.
+      - id: check-json
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: debug-logger
+      - id: detect-private-key
+      - id: detect-aws-credentials
+        args: ["--allow-missing-credentials"]
+      - id: mixed-line-ending
+        args: ["--fix=lf"]
+
+  # ------------------------------------------------------------
+  # Markdown Linting (README.md, docs/*.md)
+  # ------------------------------------------------------------
+  - repo: https://github.com/igorshubovych/markdownlint-cli
+    rev: v0.41.0
+    hooks:
+      - id: markdownlint
+        args: ["--config", ".markdownlint.json"]
+        files: \.(md|markdown)$
+
+  # ------------------------------------------------------------
+  # Shell Script Linting (Makefile, scripts/*.sh)
+  # ------------------------------------------------------------
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.9.0.6
+    hooks:
+      - id: shellcheck
+        args: ["--severity=warning"]
+        files: \.(sh|bash)$|^Makefile$
+
+  # ------------------------------------------------------------
+  # Python Linting (test/*.py, scripts/*.py)
+  # ------------------------------------------------------------
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.1.14
+    hooks:
+      - id: ruff
+        args: ["--fix"]
+        files: \.py$
+
+  # ------------------------------------------------------------
+  # Go Linting (test/*_test.go)
+  # ------------------------------------------------------------
+  - repo: https://github.com/golangci/golangci-lint
+    rev: v1.57.0
+    hooks:
+      - id: golangci-lint
+        args: ["--fast"]
+        files: \.go$
+        # Requires golangci-lint installed: https://golangci-lint.run/usage/install/
+
+  # ------------------------------------------------------------
+  # Git Commit Message Linting (Conventional Commits)
+  # ------------------------------------------------------------
+  - repo: https://github.com/committools/pre-commit-commitlint
+    rev: v1.0.0
+    hooks:
+      - id: commitlint
+        stages: [commit-msg]
+        args: ["--config", ".commitlintrc.json"]
+
+# ============================================================
+# GLOBAL SETTINGS
+# ============================================================
+# Run on all files (not just staged) in CI
+# default_stages: [commit, push]  # Local: commit only
+
+# Fail fast on first error
+fail_fast: false
+
+# Verbose output
+verbose: true
+
+# Show diff on failure
+show_diff_on_failure: true

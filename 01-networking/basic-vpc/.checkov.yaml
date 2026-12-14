@@ -1,0 +1,73 @@
+# checkov configuration for Basic VPC Lab
+# Install: pip install checkov
+# Run: checkov -d . --config-file .checkov.yaml
+
+# ============================================================
+# FRAMEWORKS & SKIPS
+# ============================================================
+framework:
+  - terraform
+  - terraform_plan  # Requires plan file
+
+# Skip checks that are intentional for this lab
+skip_check:
+  # We intentionally allow map_public_ip_on_launch for public subnets
+  - CKV_AWS_18  # "Ensure that EC2 instances do not have public IP"
+  # We use default SG (created by VPC) - we restrict it
+  - CKV_AWS_23  # "Ensure default security group is restricted"
+  # NAT Gateway has public EIP - required for NAT
+  - CKV_AWS_144 # "Ensure NAT Gateway is not publicly accessible"
+  # Flow logs to CloudWatch (not S3) - intentional choice
+  - CKV_AWS_165 # "Ensure VPC flow logging is enabled to S3"
+  # We don't enable VPC Flow Logs to S3 (we use CloudWatch)
+  - CKV_AWS_202 # "Ensure VPC flow logs is enabled in all VPCs" (checkov checks S3)
+
+# ============================================================
+# SEVERITY & OUTPUT
+# ============================================================
+# Only fail on HIGH/CRITICAL (MEDIUM = warning)
+compact: true
+quiet: true
+soft_fail: false  # Set true to not fail build on findings
+
+# Output format
+output:
+  - cli
+  - json  # For CI parsing
+
+# ============================================================
+# DIRECTORY & FILE HANDLING
+# ============================================================
+directory: .
+skip_directory:
+  - .terraform
+  - test/fixtures
+  - examples
+
+# Follow symlinks
+follow_symlinks: false
+
+# ============================================================
+# BASELINE (for suppressing known findings)
+# ============================================================
+# baseline: .checkov.baseline.json  # Generate with: checkov -d . --create-baseline
+
+# ============================================================
+# EXTERNAL CHECKS (custom policies)
+# ============================================================
+# external_checks_dir: ./policies
+
+# ============================================================
+# VARIABLES (for dynamic checks)
+# ============================================================
+# var_file: vars.tfvars
+
+# ============================================================
+# DOWNLOAD EXTERNAL MODULES
+# ============================================================
+download_external_modules: true
+
+# ============================================================
+# TERRAFORM PLAN SPECIFIC
+# ============================================================
+# terraform_plan_file: tfplan  # For plan scanning

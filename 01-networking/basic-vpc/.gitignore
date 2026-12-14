@@ -1,0 +1,47 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfplan.*
+backend.hcl
+backend.hcl.local
+
+# Terraform lock file (commit this)
+# .terraform.lock.hcl
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+venv/
+env/
+.env
+
+# Go
+test/*.exe
+test/*.test
+
+# Checkov
+.checkov.baseline.json
+
+# Temporary files
+*.tmp
+*.temp
